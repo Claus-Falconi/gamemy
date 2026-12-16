@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <title>Game Translator</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1020;--panel:#151d31;--muted:#9aa8c2;--line:#293650;--green:#42d392;--red:#ff6b78}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 20% 0%,#1b2a46,var(--bg) 48%);font:16px system-ui,Arial;color:#f4f7ff;min-height:100vh}
+    main{max-width:760px;margin:0 auto;padding:24px 16px 48px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+    h1{font-size:27px;margin:0}p{color:var(--muted);line-height:1.5}.pill{font-size:12px;border:1px solid var(--line);border-radius:99px;padding:6px 10px;color:var(--muted)}
+    .card{background:rgba(21,29,49,.94);border:1px solid var(--line);border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 12px 40px #0003}
+    label{display:block;color:var(--muted);font-size:13px;margin:12px 0 6px}
+    button{border:0;border-radius:12px;padding:13px 16px;font-weight:700;font-size:15px;cursor:pointer;background:var(--green);color:#082014}
+    button.secondary{background:#263653;color:#f4f7ff}button.danger{background:#542633;color:#ffe8eb}button:disabled{opacity:.45;cursor:not-allowed}
+    .row{display:flex;gap:10px;flex-wrap:wrap}.row button{flex:1}.status{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:14px}
+    .dot{width:9px;height:9px;border-radius:50%;background:#68758e}.dot.ok{background:var(--green)}.dot.bad{background:var(--red)}
+    #translation{font-size:22px;line-height:1.45;min-height:72px;white-space:pre-wrap}.small{font-size:12px;color:var(--muted)}
+    .hidden{display:none!important}.meter{height:7px;background:#0b1324;border-radius:99px;overflow:hidden;margin-top:10px}.meter>i{display:block;height:100%;width:0;background:var(--green);transition:width .1s}
+    .note{border-left:3px solid #e6b85c;padding:8px 12px;color:#c7d1e4;font-size:13px}
+  </style>
+</head>
+<body>
+<main>
+  <div class="top"><div><h1>GAME TRANSLATOR</h1><p style="margin:5px 0 0">Голосовой перевод игровых диалогов</p></div><span class="pill">WEB BETA</span></div>
+
+  <section class="card" id="appCard">
+    <div class="status"><i class="dot" id="stateDot"></i><span id="stateText">Ожидает запуска</span></div>
+    <div style="margin:18px 0">
+      <label>Последний перевод</label>
+      <div id="translation">Здесь появится русский перевод речи.</div>
+    </div>
+    <div class="row">
+      <button id="startBtn">Запустить перевод</button>
+      <button id="stopBtn" class="danger" disabled>Остановить</button>
+    </div>
+    <div class="meter"><i id="meterBar"></i></div>
+    <label for="micSelect">Источник звука</label>
+    <select id="micSelect" style="width:100%;padding:12px;border-radius:10px;background:#0d1527;color:white;border:1px solid var(--line)"><option value="">Микрофон / доступный вход браузера</option></select>
+    <label for="volume">Громкость перевода: <span id="volValue">100%</span></label>
+    <input id="volume" type="range" min="0" max="100" value="100">
+    <p class="note">Важно: браузер не может автоматически перехватывать звук другого приложения Android (например, PS Remote Play). Для проверки используйте микрофон. Захват системного звука Remote Play отдельно проверим на устройстве.</p>
+    <p class="small" id="appMsg"></p>
+  </section>
+  <p class="small">Сайт открыт без пароля. Для перевода нужен настроенный сервер с OpenAI API. API-ключ не хранится в браузере.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let pc=null, audioEl=null, localStream=null;
+function status(s,kind=''){ $('stateText').textContent=s; $('stateDot').className='dot '+kind; }
+async function api(path, body){
+  const r=await fetch('/.netlify/functions/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+  const data=await r.json().catch(()=>({error:'Некорректный ответ сервера'}));
+  if(!r.ok) throw new Error(data.error||('Ошибка '+r.status));
+  return data;
+}
+async function loadInputs(){
+  try{
+    const devices=await navigator.mediaDevices.enumerateDevices();
+    $('micSelect').innerHTML='';
+    devices.filter(x=>x.kind==='audioinput').forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Аудиовход '+(i+1));$('micSelect').append(o)});
+  }catch{}
+}
+$('volume').oninput=()=>{$('volValue').textContent=$('volume').value+'%';if(audioEl)audioEl.volume=Number($('volume').value)/100;};
+$('startBtn').onclick=async()=>{
+  $('startBtn').disabled=true; $('appMsg').textContent='Подключаю ИИ…'; status('Подключение…');
+  try{
+    const dev=$('micSelect').value;
+    localStream=await navigator.mediaDevices.getUserMedia({audio:dev?{deviceId:{exact:dev},echoCancellation:false,noiseSuppression:false,autoGainControl:false}:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    pc=new RTCPeerConnection();
+    localStream.getTracks().forEach(t=>pc.addTrack(t,localStream));
+    audioEl=new Audio(); audioEl.autoplay=true; audioEl.volume=Number($('volume').value)/100;
+    pc.ontrack=e=>{audioEl.srcObject=e.streams[0];audioEl.play().catch(()=>{});};
+    pc.onconnectionstatechange=()=>{if(pc)status('Соединение: '+pc.connectionState,pc.connectionState==='connected'?'ok':'');};
+    const channel=pc.createDataChannel('oai-events');
+    channel.onmessage=e=>{
+      let ev;try{ev=JSON.parse(e.data)}catch{return}
+      if((ev.type==='response.output_audio_transcript.delta' || ev.type==='response.audio_transcript.delta') && ev.delta){$('translation').textContent+=ev.delta;}
+      if((ev.type==='response.output_audio_transcript.done' || ev.type==='response.audio_transcript.done') && (ev.transcript || ev.text)){$('translation').textContent=ev.transcript || ev.text;}
+      if(ev.type==='error') $('appMsg').textContent=ev.error?.message||'Ошибка Realtime API';
+    };
+    const ephemeral=await api('session',{});
+    const offer=await pc.createOffer(); await pc.setLocalDescription(offer);
+    const answer=await fetch(ephemeral.client_secret_url||'https://api.openai.com/v1/realtime/calls',{
+      method:'POST',headers:{'Authorization':'Bearer '+ephemeral.client_secret,'Content-Type':'application/sdp'},body:offer.sdp
+    });
+    if(!answer.ok) throw new Error('Realtime API: '+answer.status+' '+(await answer.text()));
+    await pc.setRemoteDescription({type:'answer',sdp:await answer.text()});
+    channel.onopen=()=>{channel.send(JSON.stringify({type:'session.update',session:{type:'realtime',instructions:'Translate all incoming speech into natural Russian. Output Russian speech only. Preserve meaning, slang, profanity and emotion. Do not answer the speaker; translate what is heard.',audio:{output:{voice:'marin'}}}}));};
+    $('translation').textContent=''; $('appMsg').textContent='Говорите по-английски рядом с микрофоном для проверки.'; $('stopBtn').disabled=false; status('Переводчик подключён','ok');
+  }catch(e){$('appMsg').textContent=e.message;status('Не удалось запустить','bad');stop();$('startBtn').disabled=false;}
+};
+function stop(){
+  if(pc){pc.close();pc=null;} if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}
+  if(audioEl){audioEl.pause();audioEl.srcObject=null;audioEl=null;}
+  $('stopBtn').disabled=true;$('startBtn').disabled=false;status('Остановлен');
+}
+$('stopBtn').onclick=stop;
+navigator.mediaDevices?.addEventListener?.('devicechange',loadInputs);
+loadInputs();
+</script>
+</body></html>
